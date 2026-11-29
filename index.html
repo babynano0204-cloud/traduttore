@@ -30,7 +30,9 @@
   .mic:disabled { opacity: .5; }
   @keyframes pulse { 50% { opacity: .7; } }
   .bar { display: flex; align-items: center; gap: 6px; padding: 8px 10px; background: var(--bg); }
-  .chips { display: flex; gap: 6px; flex: 1; }
+  .sel-label { font-size: 14px; color: var(--muted); white-space: nowrap; }
+  .langsel { flex: 1; min-width: 0; font-size: 20px; font-weight: 700; padding: 12px; border-radius: 12px;
+    border: 0; background: var(--chipOn); color: #111; }
   .chip { flex: 1; border: 0; border-radius: 12px; padding: 12px 0; font-size: 16px; font-weight: 700;
     background: var(--chip); color: var(--text); }
   .chip.on { background: var(--chipOn); color: #111; }
@@ -58,7 +60,8 @@
 
 <!-- Barra lingue -->
 <div class="bar">
-  <div class="chips" id="chips"></div>
+  <label for="langSel" class="sel-label">Lingua cliente</label>
+  <select id="langSel" class="langsel"></select>
   <button class="gear" id="gear" aria-label="Impostazioni">⚙️</button>
 </div>
 
@@ -71,7 +74,7 @@
 </section>
 
 <dialog id="settings">
-  <h3 style="margin-top:0">Rilevamento automatico</h3>
+  <h3 style="margin-top:0">Impostazioni</h3>
   <p>Incolla qui la chiave gratuita di Groq (console.groq.com → API Keys). Con la chiave l'app ascolta e riconosce da sola la lingua del cliente.
      Senza chiave usa il riconoscimento di Safari e la lingua scelta con EN / DE / FR / ES.</p>
   <input id="keyInput" type="password" placeholder="gsk_..." autocomplete="off">
@@ -100,8 +103,17 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, v); } catch {} },
 };
 
-let mode = store.get('mode', 'auto');        // 'auto' oppure codice lingua
-let clientLang = store.get('clientLang', 'en'); // ultima lingua del cliente (scelta o rilevata)
+// Lingue della tendina (nome in italiano, codice per riconoscimento e voce)
+const MENU = [
+  ['en', 'Inglese', 'en-GB'], ['de', 'Tedesco', 'de-DE'], ['fr', 'Francese', 'fr-FR'], ['es', 'Spagnolo', 'es-ES'],
+  ['pt', 'Portoghese', 'pt-PT'], ['nl', 'Olandese', 'nl-NL'], ['pl', 'Polacco', 'pl-PL'], ['ro', 'Rumeno', 'ro-RO'],
+  ['ru', 'Russo', 'ru-RU'], ['uk', 'Ucraino', 'uk-UA'], ['zh', 'Cinese', 'zh-CN'], ['ja', 'Giapponese', 'ja-JP'],
+  ['ko', 'Coreano', 'ko-KR'], ['ar', 'Arabo', 'ar-SA'],
+];
+MENU.forEach(([c, , sp]) => { if (!LANGS[c]) LANGS[c] = { name: c.toUpperCase(), speech: sp, ui: LANGS.en.ui }; });
+let clientLang = store.get('clientLang', 'en');
+if (!LANGS[clientLang]) clientLang = 'en';
+let mode = clientLang;  // niente rilevamento automatico: lingua scelta dalla tendina
 let busy = null;  // 'me' | 'client' | null
 let stopFn = null;
 
@@ -110,19 +122,12 @@ const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 
 /* ---------- Barra lingue ---------- */
 function renderChips() {
-  const chips = $('chips');
-  chips.innerHTML = '';
-  [['auto', 'AUTO'], ...Object.entries(LANGS).map(([c, l]) => [c, l.name])].forEach(([code, label]) => {
-    const b = document.createElement('button');
-    b.className = 'chip' + (mode === code ? ' on' : '');
-    b.textContent = label;
-    b.onclick = () => {
-      mode = code; store.set('mode', mode);
-      if (code !== 'auto') { clientLang = code; store.set('clientLang', code); }
-      renderChips(); renderClientUI();
-    };
-    chips.appendChild(b);
-  });
+  const sel = $('langSel');
+  if (!sel.options.length) {
+    MENU.forEach(([c, name]) => { const o = document.createElement('option'); o.value = c; o.textContent = name; sel.appendChild(o); });
+    sel.onchange = () => { mode = clientLang = sel.value; store.set('clientLang', clientLang); renderClientUI(); };
+  }
+  sel.value = clientLang;
 }
 function renderClientUI() {
   const ui = (LANGS[clientLang] || LANGS.en).ui;
