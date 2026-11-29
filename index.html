@@ -301,20 +301,36 @@ async function recordUtterance(waitMs = 25000) {
 
 /* ---------- Trascrizione con Groq ---------- */
 const JUNK = /amara\.org|sottotitoli|subtitles by|thanks for watching|grazie per la visione|untertitel/i;
-async function transcribe(blob, seconds, lang) {
+// Trascrive nella lingua indicata e restituisce anche quanto Groq è "sicuro" (media dei logprob, più alto = meglio)
+async function transcribeScored(blob, seconds, lang) {
   const key = store.get('groqKey', '');
   const fd = new FormData();
   fd.append('file', blob, 'audio.' + (blob.type.includes('webm') ? 'webm' : 'm4a'));
   fd.append('model', 'whisper-large-v3-turbo');
-  fd.append('response_format', 'json');
+  fd.append('response_format', 'verbose_json');
   if (lang) fd.append('language', lang);
   const r = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
     method: 'POST', headers: { Authorization: 'Bearer ' + key }, body: fd,
   });
   if (r.ok) recordUsage(seconds, r.headers);
   if (!r.ok) throw new Error(r.status === 401 ? 'Chiave Groq non valida (⚙️)' : r.status === 429 ? 'Limite Groq raggiunto, aspetta un po’' : 'Errore trascrizione (' + r.status + ')');
-  const text = ((await r.json()).text || '').trim();
-  return JUNK.test(text) ? '' : text;
+  const j = await r.json();
+  const text = (j.text || '').trim();
+  const segs = (j.segments || []).filter(s => typeof s.avg_logprob === 'number');
+  let w = 0, sum = 0;
+  for (const s of segs) { const d = Math.max(0.1, (s.end || 0) - (s.start || 0)); w += d; sum += s.avg_logprob * d; }
+  const score = w ? sum / w : -9;
+  return JUNK.test(text) ? { text: '', score: -99 } : { text, score };
+}
+async function transcribe(blob, seconds, lang) {
+  return (await transcribeScored(blob, seconds, lang)).text;
+}
+// Sceglie tra italiano e lingua del cliente: trascrive in entrambe e tiene la più convincente
+function pickSpeaker(it, cl) {
+  if (!it.text && !cl.text) return null;
+  if (!cl.text) return 'it';
+  if (!it.text) return 'client';
+  return it.score >= cl.score ? 'it' : 'client';
 }
 
 /* ---------- Uso del limite gratuito Groq ----------
@@ -350,6 +366,7 @@ function renderUsage() {
   $('usageInfo').textContent =
     'Uso Groq (ultime 24 ore): ' + u.reqDay + ' frasi su ' + LIMITS.reqDay + ' al giorno · ' +
     Math.round(u.secHour / 60) + ' min di audio nell’ultima ora su ' + LIMITS.secHour / 60 + '. ' +
+    'In modalità Conversazione ogni frase conta 2 richieste. ' +
     'La percentuale mostra il limite più vicino; si azzera da sola col passare delle ore.';
 }
 
@@ -473,14 +490,17 @@ async function toggleConv() {
     idleSince = Date.now();
     $('meStatus').textContent = 'Traduco…'; $('clientStatus').textContent = ui().working;
     try {
-      const said = await transcribe(r.blob, r.seconds, null);  // nessuna lingua: Groq capisce chi parla
+      // Chi parla? Solo due possibilità: italiano (autista) o la lingua della tendina (cliente)
+      const lang = clientLang;
+      const [it, cl] = await Promise.all([
+        transcribeScored(r.blob, r.seconds, 'it'),
+        transcribeScored(r.blob, r.seconds, lang),
+      ]);
       if (!conv) break;
-      if (!said) continue;
-      // Chi parla? Se è italiano è l'autista, altrimenti è il cliente
-      const det = (await translate(said, 'auto', 'it')).detected;
-      if (!conv) break;
-      if (det === 'it') await sayToClient(said);
-      else await sayToDriver(said, det || clientLang);
+      const who = pickSpeaker(it, cl);
+      if (!who) continue;
+      if (who === 'it') await sayToClient(it.text);
+      else await sayToDriver(cl.text, lang);
       idleSince = Date.now();
     } catch (e) {
       $('meStatus').textContent = '⚠️ ' + e.message;
