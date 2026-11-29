@@ -243,42 +243,60 @@ async function openMic() {
 /* ---------- Registra una frase ----------
    Si ferma dopo 1,2 s di silenzio dopo aver sentito parlare, oppure dopo waitMs se nessuno parla.
    La soglia si adatta al rumore di fondo (motore del pullman). */
+// Un solo AudioContext, creato e "svegliato" dal tocco del pulsante (su iPhone altrimenti resta sospeso e legge solo silenzio)
+let actx = null;
+function audioCtx() {
+  if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+  if (actx.state !== 'running') actx.resume().catch(() => {});
+  return actx;
+}
+let levelCb = null;  // mostra il livello del microfono
+function levelBar(rms, thr) {
+  const n = Math.min(8, Math.round((rms / Math.max(thr, 1e-4)) * 4));
+  return '▮'.repeat(n) + '▯'.repeat(8 - n);
+}
+
 async function recordUtterance(waitMs = 25000) {
   const stream = await openMic();
   const mime = ['audio/mp4', 'audio/webm', ''].find(m => !m || (window.MediaRecorder && MediaRecorder.isTypeSupported(m)));
   const mr = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
   const chunks = [];
   mr.ondataavailable = e => e.data.size && chunks.push(e.data);
-  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const ctx = audioCtx();
+  try { await ctx.resume(); } catch {}
+  const src = ctx.createMediaStreamSource(stream);
   const an = ctx.createAnalyser(); an.fftSize = 1024;
-  ctx.createMediaStreamSource(stream).connect(an);
-  const buf = new Uint8Array(an.fftSize);
+  src.connect(an);
+  const buf = new Float32Array(an.fftSize);
   const start = Date.now();
-  let floor = 6, loudMs = 0, speechStart = 0, lastLoud = 0, stopped = false;
+  // Volumi in scala 0..1: voce vicina ~0,02-0,2; rumore di fondo ~0,002-0,01
+  let floor = 0.004, loudMs = 0, speechStart = 0, lastLoud = 0, stopped = false, maxRms = 0;
   const timer = setInterval(() => {
-    an.getByteTimeDomainData(buf);
-    let sum = 0; for (const v of buf) sum += (v - 128) ** 2;
+    an.getFloatTimeDomainData(buf);
+    let sum = 0; for (const v of buf) sum += v * v;
     const rms = Math.sqrt(sum / buf.length);
+    maxRms = Math.max(maxRms, rms);
     const now = Date.now();
-    if (now - start < 400) { floor = Math.max(floor, rms); return; }   // misura il rumore di fondo
-    if (rms > Math.max(8, floor * 2.2)) {
+    const thr = Math.min(0.04, Math.max(0.01, floor * 2));  // soglia adattiva, mai troppo alta
+    levelCb && levelCb(rms, thr);
+    if (rms > thr) {
       loudMs += 100; lastLoud = now; if (!speechStart) speechStart = now;
-    } else if (!speechStart || loudMs < 300) {
-      floor = floor * 0.95 + rms * 0.05;  // il rumore cambia: aggiorna lentamente
+    } else if (loudMs < 300) {
+      floor = floor * 0.9 + Math.min(rms, 0.02) * 0.1;  // impara il rumore di fondo solo quando nessuno parla
     }
     const talking = loudMs >= 300;
-    if (talking && now - lastLoud > 1200) stop();          // fine frase
-    else if (!talking && now - start > waitMs) stop();      // nessuno parla
+    if (talking && now - lastLoud > 1200) stop();             // fine frase
+    else if (!talking && now - start > waitMs) stop();         // nessuno parla
     else if (speechStart && now - speechStart > 25000) stop(); // frase troppo lunga
   }, 100);
   function stop() { if (stopped) return; stopped = true; clearInterval(timer); if (mr.state !== 'inactive') mr.stop(); }
   stopFn = stop;
   const blob = await new Promise(res => {
-    mr.onstop = () => { stream.getTracks().forEach(t => t.stop()); ctx.close(); res(new Blob(chunks, { type: mr.mimeType || 'audio/mp4' })); };
-    mr.start();
+    mr.onstop = () => { try { src.disconnect(); } catch {} stream.getTracks().forEach(t => t.stop()); res(new Blob(chunks, { type: mr.mimeType || 'audio/mp4' })); };
+    mr.start(250);
   });
   const seconds = (Date.now() - start) / 1000;
-  return { blob, heard: loudMs >= 300, seconds };
+  return { blob, heard: loudMs >= 300, seconds, silentMic: maxRms === 0 };
 }
 
 /* ---------- Trascrizione con Groq ---------- */
@@ -345,7 +363,9 @@ function setBusy(who, on) {
 }
 async function listen(lang, statusEl) {
   if (store.get('groqKey', '')) {
-    const r = await recordUtterance(10000);
+    levelCb = (rms, thr) => { statusEl.textContent = '🎙️ ' + levelBar(rms, thr); };
+    const r = await recordUtterance(10000).finally(() => { levelCb = null; });
+    if (r.silentMic) throw new Error('Il microfono non dà segnale: controlla il permesso del microfono per Safari.');
     if (!r.heard) return '';
     statusEl.textContent = '…';
     return transcribe(r.blob, r.seconds, lang);
@@ -356,7 +376,7 @@ async function listen(lang, statusEl) {
 async function meTurn() {
   if (busy === 'me') { stopFn && stopFn(); return; }
   if (busy) return;
-  unlockTTS(); speechSynthesis && speechSynthesis.cancel();
+  audioCtx(); unlockTTS(); speechSynthesis && speechSynthesis.cancel();
   setBusy('me', true);
   $('meBtnText').textContent = 'Ascolto…'; $('meStatus').textContent = '';
   try {
@@ -372,7 +392,7 @@ async function meTurn() {
 async function clientTurn() {
   if (busy === 'client') { stopFn && stopFn(); return; }
   if (busy) return;
-  unlockTTS(); speechSynthesis && speechSynthesis.cancel();
+  audioCtx(); unlockTTS(); speechSynthesis && speechSynthesis.cancel();
   setBusy('client', true);
   $('clientBtnText').textContent = ui().listening; $('clientStatus').textContent = '';
   try {
@@ -430,16 +450,22 @@ async function toggleConv() {
   if (conv) return stopConv('Conversazione fermata.');
   if (busy) return;
   if (!store.get('groqKey', '')) { $('meStatus').textContent = 'Per la conversazione serve la chiave Groq (⚙️).'; return; }
-  unlockTTS();
+  audioCtx(); unlockTTS();
   conv = true; setBusy('conv', true); keepAwake(true);
   $('convBtn').classList.add('on'); $('convBtnText').textContent = 'Stop';
-  let idleSince = Date.now();
+  let idleSince = Date.now(), silentCount = 0;
+  const clientWord = ui().listening.split('…')[0];
   while (conv) {
-    $('meStatus').textContent = '🟢 Ascolto… parlate pure';
-    $('clientStatus').textContent = '🟢 ' + ui().listening.split('…')[0] + '…';
+    levelCb = (rms, thr) => {
+      const bar = levelBar(rms, thr);
+      $('meStatus').textContent = '🟢 Ascolto… ' + bar;
+      $('clientStatus').textContent = '🟢 ' + clientWord + '… ' + bar;
+    };
     let r;
-    try { r = await recordUtterance(8000); } catch (e) { stopConv('⚠️ Microfono: ' + e.message); break; }
+    try { r = await recordUtterance(8000); } catch (e) { levelCb = null; stopConv('⚠️ Microfono: ' + e.message); break; }
+    levelCb = null;
     if (!conv) break;
+    if (r.silentMic && ++silentCount >= 2) { stopConv('⚠️ Il microfono non dà segnale. Controlla il permesso del microfono per Safari e riprova.'); break; }
     if (!r.heard) {
       if (Date.now() - idleSince > 30000) { stopConv('Conversazione in pausa: nessuno parla da 30 secondi.'); break; }
       continue;
