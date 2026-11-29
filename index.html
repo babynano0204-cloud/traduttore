@@ -75,6 +75,11 @@
   <p>Incolla qui la chiave gratuita di Groq (console.groq.com → API Keys). Con la chiave l'app ascolta e riconosce da sola la lingua del cliente.
      Senza chiave usa il riconoscimento di Safari e la lingua scelta con EN / DE / FR / ES.</p>
   <input id="keyInput" type="password" placeholder="gsk_..." autocomplete="off">
+  <label style="display:flex;gap:10px;align-items:center;margin-top:14px;font-size:16px">
+    <input id="phoneMic" type="checkbox" style="width:22px;height:22px" checked>
+    Usa sempre il microfono dell'iPhone (anche con le AirPods collegate)
+  </label>
+  <p id="micInfo"></p>
   <div class="row">
     <button class="cancel" id="cancelKey">Chiudi</button>
     <button class="ok" id="saveKey">Salva</button>
@@ -188,8 +193,36 @@ function listenBrowser(lang, onInterim) {
 }
 
 /* ---------- Registrazione + trascrizione con rilevamento lingua (OpenAI) ---------- */
+let lastMic = '';
+// Cerca il microfono integrato del telefono, scartando AirPods / Bluetooth / auricolari
+async function phoneMicId() {
+  try {
+    const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput');
+    const external = /airpods|bluetooth|headset|hands-?free|auricolar|cuffi|beats|buds/i;
+    const builtIn = /iphone|built-?in|integrat|interno|microfono/i;
+    const pick = devs.find(d => builtIn.test(d.label) && !external.test(d.label))
+              || devs.find(d => d.label && !external.test(d.label));
+    return pick ? pick.deviceId : null;
+  } catch { return null; }
+}
+async function openMic() {
+  const base = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+  let stream = await navigator.mediaDevices.getUserMedia({ audio: base });
+  if (store.get('phoneMic', '1') === '1') {
+    const id = await phoneMicId();  // le etichette sono leggibili solo dopo il permesso
+    const current = stream.getAudioTracks()[0]?.getSettings().deviceId;
+    if (id && id !== current) {
+      stream.getTracks().forEach(t => t.stop());
+      try { stream = await navigator.mediaDevices.getUserMedia({ audio: { ...base, deviceId: { exact: id } } }); }
+      catch { stream = await navigator.mediaDevices.getUserMedia({ audio: base }); }
+    }
+  }
+  lastMic = stream.getAudioTracks()[0]?.label || '';
+  return stream;
+}
+
 async function listenWhisper(key, lang, onLevel) {
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  const stream = await openMic();
   const mime = ['audio/mp4', 'audio/webm', ''].find(m => !m || (window.MediaRecorder && MediaRecorder.isTypeSupported(m)));
   const mr = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
   const chunks = [];
@@ -317,9 +350,26 @@ function showText(id, main, orig) {
 }
 
 /* ---------- Impostazioni ---------- */
-$('gear').onclick = () => { $('keyInput').value = store.get('groqKey', ''); $('settings').showModal(); };
+$('gear').onclick = () => {
+  $('keyInput').value = store.get('groqKey', '');
+  $('phoneMic').checked = store.get('phoneMic', '1') === '1';
+  $('micInfo').textContent = lastMic ? 'Ultimo microfono usato: ' + lastMic : '';
+  $('settings').showModal();
+};
 $('cancelKey').onclick = () => $('settings').close();
-$('saveKey').onclick = () => { store.set('groqKey', $('keyInput').value.trim()); $('settings').close(); };
+$('saveKey').onclick = () => {
+  store.set('groqKey', $('keyInput').value.trim());
+  store.set('phoneMic', $('phoneMic').checked ? '1' : '0');
+  $('settings').close();
+};
+// Link di configurazione: .../traduttore/#k=CHIAVE salva la chiave e la toglie dall'indirizzo
+(function keyFromLink() {
+  const m = location.hash.match(/^#k=([\w-]+)$/);
+  if (!m) return;
+  store.set('groqKey', m[1]);
+  history.replaceState(null, '', location.pathname);
+  $('meStatus').textContent = '✓ Chiave salvata su questo telefono';
+})();
 // Al primo avvio senza chiave, apri le impostazioni
 if (!store.get('groqKey', '')) setTimeout(() => $('settings').showModal(), 300);
 
