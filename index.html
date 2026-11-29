@@ -360,6 +360,28 @@ async function transcribeScored(blob, seconds, lang) {
 async function transcribe(blob, seconds, lang) {
   return (await transcribeScored(blob, seconds, lang)).text;
 }
+/* Decide chi ha parlato controllando con Google la lingua VERA di ciascuna trascrizione.
+   (Groq, anche se gli si chiede "tedesco", a volte scrive la frase in italiano o viceversa.)
+   Restituisce { who: 'it' | 'client', text, italian } oppure null. */
+async function decideSpeaker(it, cl, lang) {
+  const cands = [{ who: 'it', ...it, want: 'it' }, { who: 'client', ...cl, want: lang }].filter(c => c.text);
+  if (!cands.length) return null;
+  // Per ogni testo: lingua rilevata + traduzione in italiano (serve se è il cliente)
+  await Promise.all(cands.map(async c => {
+    try { const t = await translate(c.text, 'auto', 'it'); c.detected = t.detected; c.italian = t.text; }
+    catch { c.detected = ''; c.italian = ''; }
+  }));
+  // Preferisci le trascrizioni "coerenti" (scritte davvero nella lingua richiesta), poi il punteggio di Groq
+  const coherent = cands.filter(c => c.detected === c.want);
+  const pool = coherent.length ? coherent : cands;
+  pool.sort((a, b) => b.score - a.score);
+  const best = pool[0];
+  // Instrada secondo la lingua reale del testo, non secondo quella richiesta
+  const isItalian = best.detected ? best.detected === 'it' : best.who === 'it';
+  return isItalian ? { who: 'it', text: best.text } : { who: 'client', text: best.text, italian: best.italian };
+}
+const same = (a, b) => (a || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '') === (b || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+
 // Sceglie tra italiano e lingua del cliente: trascrive in entrambe e tiene la più convincente
 function pickSpeaker(it, cl) {
   if (!it.text && !cl.text) return null;
@@ -461,7 +483,13 @@ async function clientTurn() {
 // Italiano → lingua del cliente
 async function sayToClient(said) {
   $('meStatus').textContent = 'Traduco…';
-  const tr = await translate(said, 'it', clientLang);
+  let tr = await translate(said, 'auto', clientLang);
+  // Se esce uguale, la frase era già nella lingua del cliente: allora è il cliente che parla
+  if (same(tr.text, said) || tr.detected === clientLang) {
+    const back = await translate(said, 'auto', 'it');
+    if (!same(back.text, said)) return sayToDriverText(said, back.text);
+    tr = await translate(said, 'it', clientLang);
+  }
   showText('clientText', tr.text, said);
   $('meStatus').textContent = '✓ ' + said;
   if (conv) convState('speak');
@@ -469,11 +497,28 @@ async function sayToClient(said) {
 }
 // Lingua del cliente → italiano
 async function sayToDriver(said, from) {
-  const tr = await translate(said, from, 'it');
-  $('clientStatus').textContent = '✓ ' + said;
-  showText('meText', tr.text, said);
-  if (conv) $('clientStatus').textContent = '';
-  await speak(tr.text, 'it');
+  let tr = await translate(said, from, 'it');
+  if (same(tr.text, said)) tr = await translate(said, 'auto', 'it');  // lingua indicata sbagliata: lascia decidere a Google
+  if (same(tr.text, said) || tr.detected === 'it') return sayToClient(said); // era italiano: va al cliente
+  return sayToDriverText(said, tr.text);
+}
+async function sayToDriverText(said, italian) {
+  if (!italian || same(italian, said)) {
+    const tr = await translate(said, 'auto', 'it');
+    if (same(tr.text, said) || tr.detected === 'it') return sayToClientDirect(said);
+    italian = tr.text;
+  }
+  $('clientStatus').textContent = conv ? '' : '✓ ' + said;
+  showText('meText', italian, said);
+  await speak(italian, 'it');
+}
+// Italiano → cliente senza ulteriori controlli (evita giri infiniti)
+async function sayToClientDirect(said) {
+  const tr = await translate(said, 'it', clientLang);
+  showText('clientText', tr.text, said);
+  $('meStatus').textContent = '✓ ' + said;
+  if (conv) convState('speak');
+  await speak(tr.text, clientLang);
 }
 function showText(id, main, orig) {
   const el = $(id);
@@ -539,10 +584,11 @@ async function toggleConv() {
         transcribeScored(r.blob, r.seconds, lang),
       ]);
       if (!conv) break;
-      const who = pickSpeaker(it, cl);
-      if (!who) continue;
-      if (who === 'it') await sayToClient(it.text);
-      else await sayToDriver(cl.text, lang);
+      const choice = await decideSpeaker(it, cl, lang);
+      if (!conv) break;
+      if (!choice) continue;
+      if (choice.who === 'it') await sayToClient(choice.text);
+      else await sayToDriverText(choice.text, choice.italian);
       idleSince = Date.now();
     } catch (e) {
       $('meStatus').textContent = '⚠️ ' + e.message;
