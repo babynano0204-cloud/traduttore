@@ -32,6 +32,13 @@
   .mic.me { background: var(--me); } .mic.client { background: var(--client); }
   .mic.conv { background: var(--chipOn); color: #111; flex: 1.5; }
   .mic { white-space: nowrap; }
+  [hidden] { display: none !important; }
+  .convpill { flex: 1; border-radius: 18px; padding: 16px 12px; text-align: center; font-size: 21px; font-weight: 700;
+    background: var(--client); color: #fff; }
+  .convpill.listen { animation: pulse 1.6s infinite; }
+  .convpill.work { background: var(--chip); color: var(--text); }
+  .convpill.speak { background: var(--me); }
+  @media (prefers-reduced-motion: reduce) { .convpill.listen { animation: none; } }
   .mic.recording { background: var(--rec); color: #fff; animation: pulse 1s infinite; }
   .mic.conv.on { background: var(--rec); color: #fff; }
   .mic:disabled { opacity: .45; }
@@ -64,7 +71,10 @@
   <div class="label" id="clientLabel">Translation</div>
   <div class="text placeholder" id="clientText">Tap the green button and speak</div>
   <div class="status" id="clientStatus"></div>
-  <div class="btns"><button class="mic client" id="clientBtn">🎤 <span id="clientBtnText">Speak</span></button></div>
+  <div class="btns">
+    <button class="mic client" id="clientBtn">🎤 <span id="clientBtnText">Speak</span></button>
+    <div class="convpill" id="clientConv" hidden></div>
+  </div>
 </section>
 
 <!-- Barra lingue -->
@@ -120,7 +130,29 @@ const MENU = [
   ['ru', 'Russo', 'ru-RU'], ['uk', 'Ucraino', 'uk-UA'], ['zh', 'Cinese', 'zh-CN'], ['ja', 'Giapponese', 'ja-JP'],
   ['ko', 'Coreano', 'ko-KR'], ['ar', 'Arabo', 'ar-SA'],
 ];
+// Messaggi per il cliente durante la Conversazione
+const CONV = {
+  en: { listen: '🟢 Conversation on — just speak', work: '⏳ Translating…', speak: '🔊 Listen' },
+  de: { listen: '🟢 Gespräch aktiv — einfach sprechen', work: '⏳ Übersetze…', speak: '🔊 Bitte zuhören' },
+  fr: { listen: '🟢 Conversation active — parlez', work: '⏳ Traduction…', speak: '🔊 Écoutez' },
+  es: { listen: '🟢 Conversación activa — hable', work: '⏳ Traduciendo…', speak: '🔊 Escuche' },
+  pt: { listen: '🟢 Conversa ativa — pode falar', work: '⏳ A traduzir…', speak: '🔊 Ouça' },
+  nl: { listen: '🟢 Gesprek actief — spreek gewoon', work: '⏳ Vertalen…', speak: '🔊 Luister' },
+  pl: { listen: '🟢 Rozmowa aktywna — proszę mówić', work: '⏳ Tłumaczę…', speak: '🔊 Proszę słuchać' },
+  ro: { listen: '🟢 Conversație activă — vorbiți', work: '⏳ Traduc…', speak: '🔊 Ascultați' },
+  ru: { listen: '🟢 Разговор включён — говорите', work: '⏳ Перевожу…', speak: '🔊 Слушайте' },
+  uk: { listen: '🟢 Розмова увімкнена — говоріть', work: '⏳ Перекладаю…', speak: '🔊 Слухайте' },
+  zh: { listen: '🟢 对话已开启 — 请直接说话', work: '⏳ 正在翻译…', speak: '🔊 请听' },
+  ja: { listen: '🟢 会話モード — そのまま話してください', work: '⏳ 翻訳中…', speak: '🔊 お聞きください' },
+  ko: { listen: '🟢 대화 모드 — 그냥 말씀하세요', work: '⏳ 번역 중…', speak: '🔊 들어 보세요' },
+  ar: { listen: '🟢 المحادثة مفعّلة — تحدّث الآن', work: '⏳ جارٍ الترجمة…', speak: '🔊 استمع' },
+};
 MENU.forEach(([c, , sp]) => { if (!LANGS[c]) LANGS[c] = { speech: sp, ui: LANGS.en.ui }; });
+function convState(state) {
+  const el = $('clientConv');
+  el.className = 'convpill ' + state;
+  el.textContent = (CONV[clientLang] || CONV.en)[state];
+}
 const SPEECH_FOR = c => c === 'it' ? 'it-IT' : ((LANGS[c] && LANGS[c].speech) || c);
 
 const store = {
@@ -142,7 +174,10 @@ function renderLangs() {
   const sel = $('langSel');
   MENU.forEach(([c, name]) => { const o = document.createElement('option'); o.value = c; o.textContent = name; sel.appendChild(o); });
   sel.value = clientLang;
-  sel.onchange = () => { clientLang = sel.value; store.set('clientLang', clientLang); renderClientUI(); };
+  sel.onchange = () => {
+    clientLang = sel.value; store.set('clientLang', clientLang); renderClientUI();
+    if (conv) convState($('clientConv').classList.contains('work') ? 'work' : 'listen');
+  };
 }
 function renderClientUI() {
   $('clientLabel').textContent = ui().label;
@@ -429,6 +464,7 @@ async function sayToClient(said) {
   const tr = await translate(said, 'it', clientLang);
   showText('clientText', tr.text, said);
   $('meStatus').textContent = '✓ ' + said;
+  if (conv) convState('speak');
   await speak(tr.text, clientLang);
 }
 // Lingua del cliente → italiano
@@ -436,6 +472,7 @@ async function sayToDriver(said, from) {
   const tr = await translate(said, from, 'it');
   $('clientStatus').textContent = '✓ ' + said;
   showText('meText', tr.text, said);
+  if (conv) $('clientStatus').textContent = '';
   await speak(tr.text, 'it');
 }
 function showText(id, main, orig) {
@@ -459,6 +496,8 @@ function stopConv(msg) {
   stopFn && stopFn();
   speechSynthesis && speechSynthesis.cancel();
   $('convBtn').classList.remove('on'); $('convBtnText').textContent = 'Conversazione';
+  $('clientBtn').hidden = false; $('meBtn').hidden = false; $('clientConv').hidden = true;
+  $('clientStatus').textContent = '';
   setBusy('conv', false);
   keepAwake(false);
   if (msg) $('meStatus').textContent = msg;
@@ -469,14 +508,16 @@ async function toggleConv() {
   if (!store.get('groqKey', '')) { $('meStatus').textContent = 'Per la conversazione serve la chiave Groq (⚙️).'; return; }
   audioCtx(); unlockTTS();
   conv = true; setBusy('conv', true); keepAwake(true);
-  $('convBtn').classList.add('on'); $('convBtnText').textContent = 'Stop';
+  $('convBtn').classList.add('on'); $('convBtnText').textContent = 'Stop conversazione';
+  // Durante la conversazione niente pulsanti "parla": il cliente vede che basta parlare
+  $('clientBtn').hidden = true; $('meBtn').hidden = true; $('clientConv').hidden = false;
   let idleSince = Date.now(), silentCount = 0;
-  const clientWord = ui().listening.split('…')[0];
   while (conv) {
+    convState('listen');
     levelCb = (rms, thr) => {
       const bar = levelBar(rms, thr);
       $('meStatus').textContent = '🟢 Ascolto… ' + bar;
-      $('clientStatus').textContent = '🟢 ' + clientWord + '… ' + bar;
+      $('clientStatus').textContent = '🎙️ ' + bar;
     };
     let r;
     try { r = await recordUtterance(8000); } catch (e) { levelCb = null; stopConv('⚠️ Microfono: ' + e.message); break; }
@@ -488,7 +529,8 @@ async function toggleConv() {
       continue;
     }
     idleSince = Date.now();
-    $('meStatus').textContent = 'Traduco…'; $('clientStatus').textContent = ui().working;
+    $('meStatus').textContent = 'Traduco…'; $('clientStatus').textContent = '';
+    convState('work');
     try {
       // Chi parla? Solo due possibilità: italiano (autista) o la lingua della tendina (cliente)
       const lang = clientLang;
