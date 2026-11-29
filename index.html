@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0f172a">
+<meta name="apple-mobile-web-app-title" content="Traduttore">
+<title>Traduttore Bus</title>
+<style>
+  :root {
+    --bg: #0f172a; --panel: #1e293b; --panel2: #172033; --text: #f8fafc; --muted: #94a3b8;
+    --me: #2563eb; --client: #16a34a; --rec: #dc2626; --chip: #334155; --chipOn: #f59e0b;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
+  body { display: flex; flex-direction: column; height: 100dvh;
+    padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+  .half { flex: 1; display: flex; flex-direction: column; padding: 12px 16px; gap: 10px; min-height: 0; }
+  .half.client { transform: rotate(180deg); background: var(--panel2); }
+  .half.me { background: var(--panel); }
+  .label { font-size: 14px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+  .text { flex: 1; overflow-y: auto; font-size: 28px; line-height: 1.3; font-weight: 600; }
+  .text .orig { display: block; font-size: 16px; font-weight: 400; color: var(--muted); margin-top: 8px; }
+  .text.placeholder { color: var(--muted); font-weight: 400; font-size: 20px; }
+  .mic { border: 0; border-radius: 18px; color: #fff; font-size: 24px; font-weight: 700;
+    padding: 20px; width: 100%; display: flex; align-items: center; justify-content: center; gap: 12px; }
+  .mic.me { background: var(--me); } .mic.client { background: var(--client); }
+  .mic.recording { background: var(--rec); animation: pulse 1s infinite; }
+  .mic:disabled { opacity: .5; }
+  @keyframes pulse { 50% { opacity: .7; } }
+  .bar { display: flex; align-items: center; gap: 6px; padding: 8px 10px; background: var(--bg); }
+  .chips { display: flex; gap: 6px; flex: 1; }
+  .chip { flex: 1; border: 0; border-radius: 12px; padding: 12px 0; font-size: 16px; font-weight: 700;
+    background: var(--chip); color: var(--text); }
+  .chip.on { background: var(--chipOn); color: #111; }
+  .gear { border: 0; background: none; color: var(--muted); font-size: 26px; padding: 4px 6px; }
+  .status { font-size: 15px; color: var(--muted); min-height: 1.2em; }
+  dialog { border: 0; border-radius: 16px; background: var(--panel); color: var(--text); width: min(92vw, 420px); }
+  dialog::backdrop { background: rgba(0,0,0,.6); }
+  dialog input { width: 100%; padding: 12px; font-size: 16px; border-radius: 10px; border: 1px solid #475569;
+    background: var(--bg); color: var(--text); }
+  dialog p { color: var(--muted); font-size: 15px; line-height: 1.4; }
+  dialog .row { display: flex; gap: 8px; margin-top: 14px; }
+  dialog button { flex: 1; padding: 12px; font-size: 16px; border-radius: 10px; border: 0; font-weight: 700; }
+  .ok { background: var(--me); color: #fff; } .cancel { background: var(--chip); color: var(--text); }
+</style>
+</head>
+<body>
+
+<!-- Metà del CLIENTE (capovolta, rivolta verso chi sta di fronte) -->
+<section class="half client">
+  <div class="label" id="clientLabel">Translation</div>
+  <div class="text placeholder" id="clientText">Tap the green button and speak</div>
+  <div class="status" id="clientStatus"></div>
+  <button class="mic client" id="clientBtn">🎤 <span id="clientBtnText">Speak</span></button>
+</section>
+
+<!-- Barra lingue -->
+<div class="bar">
+  <div class="chips" id="chips"></div>
+  <button class="gear" id="gear" aria-label="Impostazioni">⚙️</button>
+</div>
+
+<!-- Metà dell'AUTISTA -->
+<section class="half me">
+  <div class="label">Traduzione in italiano</div>
+  <div class="text placeholder" id="meText">Premi il pulsante blu e parla in italiano</div>
+  <div class="status" id="meStatus"></div>
+  <button class="mic me" id="meBtn">🎤 <span id="meBtnText">Parlo io</span></button>
+</section>
+
+<dialog id="settings">
+  <h3 style="margin-top:0">Rilevamento automatico</h3>
+  <p>Incolla qui la chiave gratuita di Groq (console.groq.com → API Keys). Con la chiave l'app ascolta e riconosce da sola la lingua del cliente.
+     Senza chiave usa il riconoscimento di Safari e la lingua scelta con EN / DE / FR / ES.</p>
+  <input id="keyInput" type="password" placeholder="gsk_..." autocomplete="off">
+  <div class="row">
+    <button class="cancel" id="cancelKey">Chiudi</button>
+    <button class="ok" id="saveKey">Salva</button>
+  </div>
+</dialog>
+
+<script>
+const LANGS = {
+  en: { name: 'EN', speech: 'en-US', ui: { label: 'Translation', hint: 'Tap the green button and speak', speak: 'Speak', listening: 'Listening… tap to stop', working: 'Translating…' } },
+  de: { name: 'DE', speech: 'de-DE', ui: { label: 'Übersetzung', hint: 'Grüne Taste drücken und sprechen', speak: 'Sprechen', listening: 'Ich höre zu… zum Beenden tippen', working: 'Übersetze…' } },
+  fr: { name: 'FR', speech: 'fr-FR', ui: { label: 'Traduction', hint: 'Appuyez sur le bouton vert et parlez', speak: 'Parler', listening: 'J’écoute… touchez pour arrêter', working: 'Traduction…' } },
+  es: { name: 'ES', speech: 'es-ES', ui: { label: 'Traducción', hint: 'Pulse el botón verde y hable', speak: 'Hablar', listening: 'Escuchando… toque para parar', working: 'Traduciendo…' } },
+};
+const SPEECH_FOR = c => (LANGS[c] && LANGS[c].speech) || c;
+
+const store = {
+  get(k, d) { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+};
+
+let mode = store.get('mode', 'auto');        // 'auto' oppure codice lingua
+let clientLang = store.get('clientLang', 'en'); // ultima lingua del cliente (scelta o rilevata)
+let busy = null;  // 'me' | 'client' | null
+let stopFn = null;
+
+const $ = id => document.getElementById(id);
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+/* ---------- Barra lingue ---------- */
+function renderChips() {
+  const chips = $('chips');
+  chips.innerHTML = '';
+  [['auto', 'AUTO'], ...Object.entries(LANGS).map(([c, l]) => [c, l.name])].forEach(([code, label]) => {
+    const b = document.createElement('button');
+    b.className = 'chip' + (mode === code ? ' on' : '');
+    b.textContent = label;
+    b.onclick = () => {
+      mode = code; store.set('mode', mode);
+      if (code !== 'auto') { clientLang = code; store.set('clientLang', code); }
+      renderChips(); renderClientUI();
+    };
+    chips.appendChild(b);
+  });
+}
+function renderClientUI() {
+  const ui = (LANGS[clientLang] || LANGS.en).ui;
+  $('clientLabel').textContent = ui.label + (mode === 'auto' ? ' · AUTO' : '');
+  if ($('clientText').classList.contains('placeholder')) $('clientText').textContent = ui.hint;
+  $('clientBtnText').textContent = ui.speak;
+}
+
+/* ---------- Traduzione ---------- */
+async function translate(text, from, to) {
+  // Google Translate (endpoint pubblico) — rileva anche la lingua di partenza
+  try {
+    const u = 'https://translate.googleapis.com/translate_a/single?client=gtx&dt=t'
+      + '&sl=' + encodeURIComponent(from || 'auto') + '&tl=' + encodeURIComponent(to) + '&q=' + encodeURIComponent(text);
+    const r = await fetch(u);
+    if (!r.ok) throw new Error(r.status);
+    const j = await r.json();
+    return { text: j[0].map(p => p[0]).join(''), detected: j[2] || from };
+  } catch (e) {
+    // Riserva: MyMemory
+    const src = (from && from !== 'auto') ? from : 'en';
+    const r = await fetch('https://api.mymemory.translated.net/get?q=' + encodeURIComponent(text) + '&langpair=' + src + '|' + to);
+    const j = await r.json();
+    return { text: j.responseData.translatedText, detected: src };
+  }
+}
+
+/* ---------- Voce (lettura ad alta voce) ---------- */
+let ttsUnlocked = false;
+function unlockTTS() {
+  if (ttsUnlocked || !window.speechSynthesis) return;
+  const u = new SpeechSynthesisUtterance(' ');
+  u.volume = 0; speechSynthesis.speak(u); ttsUnlocked = true;
+}
+function speak(text, lang) {
+  if (!window.speechSynthesis) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = SPEECH_FOR(lang);
+  const v = speechSynthesis.getVoices().find(v => v.lang.toLowerCase().startsWith(lang.toLowerCase()));
+  if (v) u.voice = v;
+  u.rate = 0.95;
+  speechSynthesis.speak(u);
+}
+
+/* ---------- Riconoscimento vocale del browser ---------- */
+function listenBrowser(lang, onInterim) {
+  return new Promise((resolve, reject) => {
+    if (!SR) return reject(new Error('Riconoscimento vocale non disponibile. Apri la pagina con Safari.'));
+    const rec = new SR();
+    rec.lang = SPEECH_FOR(lang);
+    rec.interimResults = true;
+    rec.continuous = false;
+    let final = '';
+    rec.onresult = ev => {
+      let interim = '';
+      for (let i = ev.resultIndex; i < ev.results.length; i++) {
+        const t = ev.results[i][0].transcript;
+        if (ev.results[i].isFinal) final += t; else interim += t;
+      }
+      onInterim && onInterim(final + interim);
+    };
+    rec.onerror = ev => { if (ev.error !== 'no-speech' && ev.error !== 'aborted') reject(new Error(ev.error)); };
+    rec.onend = () => resolve(final.trim());
+    stopFn = () => rec.stop();
+    rec.start();
+  });
+}
+
+/* ---------- Registrazione + trascrizione con rilevamento lingua (OpenAI) ---------- */
+async function listenWhisper(key, lang, onLevel) {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  const mime = ['audio/mp4', 'audio/webm', ''].find(m => !m || (window.MediaRecorder && MediaRecorder.isTypeSupported(m)));
+  const mr = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+  const chunks = [];
+  mr.ondataavailable = e => e.data.size && chunks.push(e.data);
+
+  // stop automatico dopo ~1,5 s di silenzio (dopo aver sentito parlare), massimo 25 s
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const an = ctx.createAnalyser(); an.fftSize = 512;
+  ctx.createMediaStreamSource(stream).connect(an);
+  const buf = new Uint8Array(an.fftSize);
+  let heard = false, lastLoud = Date.now(); const start = Date.now();
+  const timer = setInterval(() => {
+    an.getByteTimeDomainData(buf);
+    let peak = 0; for (const v of buf) peak = Math.max(peak, Math.abs(v - 128));
+    if (peak > 14) { heard = true; lastLoud = Date.now(); }
+    if ((heard && Date.now() - lastLoud > 1500) || Date.now() - start > 25000) stop();
+  }, 100);
+  let stopped = false;
+  function stop() { if (stopped) return; stopped = true; clearInterval(timer); if (mr.state !== 'inactive') mr.stop(); }
+  stopFn = stop;
+
+  const blob = await new Promise(res => {
+    mr.onstop = () => { stream.getTracks().forEach(t => t.stop()); ctx.close(); res(new Blob(chunks, { type: mr.mimeType || 'audio/mp4' })); };
+    mr.start();
+  });
+  onLevel && onLevel();
+  if (!heard) return { text: '', lang: null };
+
+  const ext = (blob.type.includes('webm') ? 'webm' : 'm4a');
+  const fd = new FormData();
+  fd.append('file', blob, 'audio.' + ext);
+  fd.append('model', 'whisper-large-v3-turbo');
+  fd.append('response_format', 'json');
+  if (lang) fd.append('language', lang);
+  const r = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + key }, body: fd,
+  });
+  if (!r.ok) throw new Error(r.status === 401 ? 'Chiave Groq non valida (⚙️)' : r.status === 429 ? 'Troppe richieste, aspetta un attimo' : 'Errore trascrizione (' + r.status + ')');
+  const j = await r.json();
+  return { text: (j.text || '').trim(), lang: null };
+}
+
+/* ---------- Flussi ---------- */
+function setBusy(who, on) {
+  busy = on ? who : null;
+  const btn = $(who + 'Btn');
+  btn.classList.toggle('recording', on);
+  $(who === 'me' ? 'clientBtn' : 'meBtn').disabled = on;
+}
+
+// L'autista parla italiano → lingua del cliente
+async function meTurn() {
+  if (busy === 'me') { stopFn && stopFn(); return; }
+  if (busy) return;
+  unlockTTS(); speechSynthesis && speechSynthesis.cancel();
+  setBusy('me', true);
+  $('meBtnText').textContent = 'Ascolto… tocca per fermare';
+  $('meStatus').textContent = '';
+  try {
+    const key = store.get('groqKey', '');
+    let said;
+    if (key) {
+      said = (await listenWhisper(key, 'it')).text;
+      $('meStatus').textContent = 'Traduco…';
+    } else {
+      said = await listenBrowser('it', t => { $('meStatus').textContent = t; });
+    }
+    setBusy('me', false); $('meBtnText').textContent = 'Parlo io';
+    if (!said) { $('meStatus').textContent = 'Non ho sentito nulla, riprova.'; return; }
+    const ui = (LANGS[clientLang] || LANGS.en).ui;
+    $('meStatus').textContent = 'Traduco…';
+    const tr = await translate(said, 'it', clientLang);
+    showText('clientText', tr.text, said);
+    $('meStatus').textContent = '✓ ' + said;
+    speak(tr.text, clientLang);
+  } catch (e) {
+    setBusy('me', false); $('meBtnText').textContent = 'Parlo io';
+    $('meStatus').textContent = '⚠️ ' + e.message;
+  }
+}
+
+// Il cliente parla la sua lingua → italiano
+async function clientTurn() {
+  if (busy === 'client') { stopFn && stopFn(); return; }
+  if (busy) return;
+  unlockTTS(); speechSynthesis && speechSynthesis.cancel();
+  const key = store.get('groqKey', '');
+  const ui = () => (LANGS[clientLang] || LANGS.en).ui;
+  setBusy('client', true);
+  $('clientBtnText').textContent = ui().listening;
+  $('clientStatus').textContent = '';
+  try {
+    let said, from;
+    if (key) {
+      const r = await listenWhisper(key, mode === 'auto' ? null : mode);
+      $('clientBtnText').textContent = ui().working;
+      said = r.text; from = mode === 'auto' ? 'auto' : mode;
+    } else {
+      if (mode === 'auto' && !key) $('meStatus').textContent = 'AUTO senza chiave: uso l’ultima lingua (' + clientLang.toUpperCase() + '). Imposta la chiave con ⚙️';
+      said = await listenBrowser(clientLang, t => { $('clientStatus').textContent = t; });
+      from = clientLang;
+    }
+    setBusy('client', false);
+    if (!said) { $('clientBtnText').textContent = ui().speak; $('clientStatus').textContent = '…'; return; }
+    const tr = await translate(said, from, 'it');
+    const det = (tr.detected || clientLang).split('-')[0];
+    if (det !== 'it' && mode === 'auto') { clientLang = det; store.set('clientLang', det); }
+    renderClientUI();
+    $('clientBtnText').textContent = ui().speak;
+    $('clientStatus').textContent = '✓ ' + said;
+    showText('meText', tr.text, said + (mode === 'auto' ? '  [' + det.toUpperCase() + ']' : ''));
+    speak(tr.text, 'it');
+  } catch (e) {
+    setBusy('client', false); $('clientBtnText').textContent = ui().speak;
+    $('meStatus').textContent = '⚠️ ' + e.message;
+  }
+}
+
+function showText(id, main, orig) {
+  const el = $(id);
+  el.classList.remove('placeholder');
+  el.textContent = main;
+  const s = document.createElement('span'); s.className = 'orig'; s.textContent = orig;
+  el.appendChild(s);
+}
+
+/* ---------- Impostazioni ---------- */
+$('gear').onclick = () => { $('keyInput').value = store.get('groqKey', ''); $('settings').showModal(); };
+$('cancelKey').onclick = () => $('settings').close();
+$('saveKey').onclick = () => { store.set('groqKey', $('keyInput').value.trim()); $('settings').close(); };
+// Al primo avvio senza chiave, apri le impostazioni
+if (!store.get('groqKey', '')) setTimeout(() => $('settings').showModal(), 300);
+
+$('meBtn').onclick = meTurn;
+$('clientBtn').onclick = clientTurn;
+if (window.speechSynthesis) speechSynthesis.onvoiceschanged = () => {};
+renderChips(); renderClientUI();
+</script>
+</body>
+</html>
