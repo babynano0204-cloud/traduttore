@@ -241,7 +241,7 @@ function listenBrowser(lang, onInterim) {
       onInterim && onInterim(final + interim);
     };
     rec.onerror = ev => { if (ev.error !== 'no-speech' && ev.error !== 'aborted') reject(new Error(ev.error)); };
-    rec.onend = () => resolve(final.trim());
+    rec.onend = () => { endedAt = Date.now(); resolve(final.trim()); };
     stopFn = () => rec.stop();
     rec.start();
   });
@@ -276,10 +276,13 @@ async function openMic() {
 }
 
 /* ---------- Registra una frase ----------
-   Si ferma dopo 1,2 s di silenzio dopo aver sentito parlare, oppure dopo waitMs se nessuno parla.
+   Si ferma dopo END_SILENCE_MS di silenzio dopo aver sentito parlare, oppure dopo waitMs se nessuno parla.
    La soglia si adatta al rumore di fondo (motore del pullman). */
 // Un solo AudioContext, creato e "svegliato" dal tocco del pulsante (su iPhone altrimenti resta sospeso e legge solo silenzio)
 let actx = null;
+const END_SILENCE_MS = 800;  // pausa che chiude la frase (prima 1200: sembrava lento)
+let endedAt = 0;             // quando ha smesso di parlare: serve per mostrare il tempo di risposta
+function elapsed() { return endedAt ? ' · ' + ((Date.now() - endedAt) / 1000).toFixed(1).replace('.', ',') + ' s' : ''; }
 function audioCtx() {
   if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
   if (actx.state !== 'running') actx.resume().catch(() => {});
@@ -292,6 +295,7 @@ function levelBar(rms, thr) {
 }
 
 async function recordUtterance(waitMs = 25000) {
+  endedAt = 0;
   const stream = await openMic();
   const mime = ['audio/mp4', 'audio/webm', ''].find(m => !m || (window.MediaRecorder && MediaRecorder.isTypeSupported(m)));
   const mr = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
@@ -320,11 +324,11 @@ async function recordUtterance(waitMs = 25000) {
       floor = floor * 0.9 + Math.min(rms, 0.02) * 0.1;  // impara il rumore di fondo solo quando nessuno parla
     }
     const talking = loudMs >= 300;
-    if (talking && now - lastLoud > 1200) stop();             // fine frase
+    if (talking && now - lastLoud > END_SILENCE_MS) stop();   // fine frase
     else if (!talking && now - start > waitMs) stop();         // nessuno parla
     else if (speechStart && now - speechStart > 25000) stop(); // frase troppo lunga
   }, 100);
-  function stop() { if (stopped) return; stopped = true; clearInterval(timer); if (mr.state !== 'inactive') mr.stop(); }
+  function stop() { if (stopped) return; stopped = true; endedAt = Date.now(); clearInterval(timer); if (mr.state !== 'inactive') mr.stop(); }
   stopFn = stop;
   const blob = await new Promise(res => {
     mr.onstop = () => { try { src.disconnect(); } catch {} stream.getTracks().forEach(t => t.stop()); res(new Blob(chunks, { type: mr.mimeType || 'audio/mp4' })); };
@@ -366,10 +370,15 @@ async function transcribe(blob, seconds, lang) {
 async function decideSpeaker(it, cl, lang) {
   const cands = [{ who: 'it', ...it, want: 'it' }, { who: 'client', ...cl, want: lang }].filter(c => c.text);
   if (!cands.length) return null;
-  // Per ogni testo: lingua rilevata + traduzione in italiano (serve se è il cliente)
+  // Per ogni testo, tutto in parallelo: lingua rilevata + traduzione in italiano (serve se è il cliente)
+  // e, per la trascrizione italiana, già la traduzione per il cliente (così dopo non si aspetta un altro giro)
   await Promise.all(cands.map(async c => {
-    try { const t = await translate(c.text, 'auto', 'it'); c.detected = t.detected; c.italian = t.text; }
-    catch { c.detected = ''; c.italian = ''; }
+    const [toIt, toCl] = await Promise.all([
+      translate(c.text, 'auto', 'it').catch(() => null),
+      c.want === 'it' ? translate(c.text, 'it', lang).catch(() => null) : null,
+    ]);
+    c.detected = toIt ? toIt.detected : ''; c.italian = toIt ? toIt.text : '';
+    c.foreign = toCl && !same(toCl.text, c.text) ? toCl.text : '';
   }));
   // Preferisci le trascrizioni "coerenti" (scritte davvero nella lingua richiesta), poi il punteggio di Groq
   const coherent = cands.filter(c => c.detected === c.want);
@@ -378,7 +387,7 @@ async function decideSpeaker(it, cl, lang) {
   const best = pool[0];
   // Instrada secondo la lingua reale del testo, non secondo quella richiesta
   const isItalian = best.detected ? best.detected === 'it' : best.who === 'it';
-  return isItalian ? { who: 'it', text: best.text } : { who: 'client', text: best.text, italian: best.italian };
+  return isItalian ? { who: 'it', text: best.text, foreign: best.foreign } : { who: 'client', text: best.text, italian: best.italian };
 }
 const same = (a, b) => (a || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '') === (b || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 
@@ -490,10 +499,14 @@ async function sayToClient(said) {
     if (!same(back.text, said)) return sayToDriverText(said, back.text);
     tr = await translate(said, 'it', clientLang);
   }
-  showText('clientText', tr.text, said);
-  $('meStatus').textContent = '✓ ' + said;
+  return showToClient(said, tr.text);
+}
+// Mostra e legge al cliente una traduzione già pronta
+async function showToClient(said, foreign) {
+  showText('clientText', foreign, said);
+  $('meStatus').textContent = '✓ ' + said + elapsed();
   if (conv) convState('speak');
-  await speak(tr.text, clientLang);
+  await speak(foreign, clientLang);
 }
 // Lingua del cliente → italiano
 async function sayToDriver(said, from) {
@@ -509,16 +522,15 @@ async function sayToDriverText(said, italian) {
     italian = tr.text;
   }
   $('clientStatus').textContent = conv ? '' : '✓ ' + said;
+  if (conv) $('meStatus').textContent = '✓' + elapsed();
+  else $('meStatus').textContent = elapsed().replace(' · ', '⏱ ');
   showText('meText', italian, said);
   await speak(italian, 'it');
 }
 // Italiano → cliente senza ulteriori controlli (evita giri infiniti)
 async function sayToClientDirect(said) {
   const tr = await translate(said, 'it', clientLang);
-  showText('clientText', tr.text, said);
-  $('meStatus').textContent = '✓ ' + said;
-  if (conv) convState('speak');
-  await speak(tr.text, clientLang);
+  return showToClient(said, tr.text);
 }
 function showText(id, main, orig) {
   const el = $(id);
@@ -587,7 +599,8 @@ async function toggleConv() {
       const choice = await decideSpeaker(it, cl, lang);
       if (!conv) break;
       if (!choice) continue;
-      if (choice.who === 'it') await sayToClient(choice.text);
+      if (choice.who === 'it' && choice.foreign) await showToClient(choice.text, choice.foreign);
+      else if (choice.who === 'it') await sayToClient(choice.text);
       else await sayToDriverText(choice.text, choice.italian);
       idleSince = Date.now();
     } catch (e) {
