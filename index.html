@@ -613,13 +613,15 @@ $('saveKey').onclick = () => {
   store.set('phoneMic', $('phoneMic').checked ? '1' : '0');
   $('settings').close();
 };
-// Link di configurazione: .../traduttore/#k=CHIAVE salva la chiave e la toglie dall'indirizzo
+// Link di configurazione: .../traduttore/#k=CHIAVE (o ?k=CHIAVE) salva la chiave.
+// La chiave RESTA nell'indirizzo: su iPhone l'icona della schermata Home ha una memoria
+// separata da Safari, quindi deve ritrovare la chiave nel proprio indirizzo a ogni apertura.
 (function keyFromLink() {
-  const m = location.hash.match(/^#k=([\w-]+)$/);
+  const m = location.hash.match(/[#&]k=([\w-]+)/) || location.search.match(/[?&]k=([\w-]+)/);
   if (!m) return;
+  const nuova = store.get('groqKey', '') !== m[1];
   store.set('groqKey', m[1]);
-  history.replaceState(null, '', location.pathname);
-  $('meStatus').textContent = '✓ Chiave salvata su questo telefono';
+  if (nuova) $('meStatus').textContent = '✓ Chiave salvata. Ora puoi aggiungere alla schermata Home.';
 })();
 if (!store.get('groqKey', '')) setTimeout(() => $('settings').showModal(), 300);
 
